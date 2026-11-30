@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 import re
+from curl_cffi import requests as cffi_requests
 import requests
 
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
@@ -41,7 +42,6 @@ def save_state(state):
 
 def send_notifications(html_message):
   """ส่งแจ้งเตือนทั้ง Telegram และ LINE พร้อมกัน"""
-  # 1. ส่งเข้า Telegram
   if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
     tg_url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
     tg_payload = {
@@ -55,7 +55,6 @@ def send_notifications(html_message):
     except Exception as e:
       print("Telegram error:", e)
 
-  # 2. ส่งเข้า LINE (ล้างแท็ก HTML ออกให้อัตโนมัติ)
   if LINE_CHANNEL_ACCESS_TOKEN and LINE_USER_ID:
     plain_text = re.sub(r"<[^>]+>", "", html_message)
     line_url = "https://api.line.me/v2/bot/message/push"
@@ -71,7 +70,7 @@ def send_notifications(html_message):
       res = requests.post(
           line_url, headers=line_headers, json=line_payload, timeout=15
       )
-      print("LINE status:", res.status_code, res.text)
+      print("LINE status:", res.status_code)
     except Exception as e:
       print("LINE error:", e)
 
@@ -170,13 +169,9 @@ def check_oneworld_aa(origin, date_str):
 
 
 def check_star_alliance_ua(origin, date_str):
-  """เช็กกลุ่ม Star Alliance (ANA / การบินไทย TG) ผ่าน United Airlines API"""
+  """เช็กกลุ่ม Star Alliance (ANA / การบินไทย TG) ผ่าน United Airlines API ด้วยตัวจำลองเบราว์เซอร์"""
   url = "https://www.united.com/api/flight/FetchFlights"
   headers = {
-      "User-Agent": (
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-          " (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
-      ),
       "Accept": "application/json",
       "Content-Type": "application/json",
       "Origin": "https://www.united.com",
@@ -217,7 +212,10 @@ def check_star_alliance_ua(origin, date_str):
   }
 
   try:
-    response = requests.post(url, headers=headers, json=payload, timeout=20)
+    # ใช้ curl_cffi ปลอมลายนิ้วมือเป็น Chrome 124 เพื่อหลบระบบบล็อกของ United
+    response = cffi_requests.post(
+        url, headers=headers, json=payload, impersonate="chrome124", timeout=25
+    )
     if response.status_code != 200:
       return (
           [],
@@ -307,7 +305,6 @@ def main():
       now_bkk.hour == DAILY_REPORT_HOUR_TH and last_daily_report != today_str
   )
 
-  # ส่งรายงานสรุปเมื่อ: (1) กดรันเองด้วยมือ หรือ (2) ถึงรอบรายงานประจำวันตอน 09:00 น.
   if new_alerts == 0 and (is_manual_run or is_daily_time):
     header_title = (
         "ทดสอบการสแกน (Manual Run)" if is_manual_run else "รายงานประจำวัน"
