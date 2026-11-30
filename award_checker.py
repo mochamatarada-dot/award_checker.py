@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 import json
 import os
 import requests
@@ -10,21 +11,29 @@ ORIGINS = ["NRT", "HND"]
 DESTINATION = "BKK"
 STATE_FILE = "notified_flights.json"
 
-# ตั้งค่า True = ส่งแจ้งเตือนเข้า Telegram แม้ยังไม่พบที่นั่งว่าง (เหมาะสำหรับทดสอบหรือเช็กรายรอบ)
-# ตั้งค่า False = ส่งแจ้งเตือนเฉพาะตอนพบที่นั่งว่างเท่านั้น
-NOTIFY_WHEN_EMPTY = True
+# ตั้งเวลาส่งรายงานประจำวัน (ชั่วโมงตามเวลาไทย 0-23 เช่น 9 = ช่วง 09:00-09:59 น.)
+DAILY_REPORT_HOUR_TH = 9
 
 
-def load_notified():
+def get_bkk_now():
+  tz_bkk = timezone(timedelta(hours=7))
+  return datetime.now(tz_bkk)
+
+
+def load_state():
   if os.path.exists(STATE_FILE):
     with open(STATE_FILE, "r", encoding="utf-8") as f:
-      return set(json.load(f))
-  return set()
+      data = json.load(f)
+      # รองรับทั้งโครงสร้างเก่า (list) และโครงสร้างใหม่ (dict)
+      if isinstance(data, list):
+        return {"notified_ids": data, "last_daily_report": ""}
+      return data
+  return {"notified_ids": [], "last_daily_report": ""}
 
 
-def save_notified(notified_set):
+def save_state(state):
   with open(STATE_FILE, "w", encoding="utf-8") as f:
-    json.dump(list(notified_set), f, indent=2)
+    json.dump(state, f, indent=2)
 
 
 def send_telegram(message):
@@ -123,16 +132,21 @@ def check_aa_awards(origin, date_str):
 
 
 def main():
-  notified = load_notified()
+  state = load_state()
+  notified_set = set(state.get("notified_ids", []))
+  last_daily_report = state.get("last_daily_report", "")
+
   new_alerts = 0
   scan_logs = []
+  state_changed = False
 
+  # 1. เช็กที่นั่งว่างทุกครั้งที่รัน
   for date_str in TARGET_DATES:
     for origin in ORIGINS:
       flights, log_text = check_aa_awards(origin, date_str)
       scan_logs.append(log_text)
       for f in flights:
-        if f["id"] not in notified:
+        if f["id"] not in notified_set:
           msg = (
               "✈️ <b>พบที่นั่งรางวัลว่าง!</b>\n"
               f"📅 <b>วันที่:</b> {f['date']}\n"
@@ -142,20 +156,36 @@ def main():
               + "\n- ".join(f["cabins"])
           )
           send_telegram(msg)
-          notified.add(f["id"])
+          notified_set.add(f["id"])
           new_alerts += 1
+          state_changed = True
 
-  if new_alerts > 0:
-    save_notified(notified)
-    print(f"Sent {new_alerts} new alerts.")
+  # 2. เช็กเงื่อนไขการส่งรายงานประจำวัน (ส่งวันละ 1 ครั้ง ช่วง 09:00 น. เวลาไทย)
+  now_bkk = get_bkk_now()
+  today_str = now_bkk.strftime("%Y-%m-%d")
+
+  if (
+      new_alerts == 0
+      and now_bkk.hour == DAILY_REPORT_HOUR_TH
+      and last_daily_report != today_str
+  ):
+    summary_msg = (
+        f"📅 <b>รายงานประจำวัน ({today_str} | {now_bkk.strftime('%H:%M')} น.)</b>\n"
+        "ยังไม่มีที่นั่งรางวัลว่างเพิ่มเติม:\n\n" + "\n".join(scan_logs)
+    )
+    send_telegram(summary_msg)
+    last_daily_report = today_str
+    state_changed = True
+    print("Sent daily status report.")
+
+  # บันทึกสถานะลงไฟล์เพื่อป้องกันการส่งซ้ำ
+  if state_changed:
+    state["notified_ids"] = list(notified_set)
+    state["last_daily_report"] = last_daily_report
+    save_state(state)
+    print("Updated state file.")
   else:
-    print("No new award seats found.")
-    if NOTIFY_WHEN_EMPTY:
-      summary_msg = (
-          "🔍 <b>รายงานการเช็กตั๋วแลกไมล์ (ยังไม่พบที่นั่งว่าง)</b>\n\n"
-          + "\n".join(scan_logs)
-      )
-      send_telegram(summary_msg)
+    print("No new alerts and not time for daily report.")
 
 
 if __name__ == "__main__":
