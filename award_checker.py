@@ -1,7 +1,9 @@
 from datetime import datetime, timedelta, timezone
 import json
 import os
+import random
 import re
+import time
 from curl_cffi import requests as cffi_requests
 import requests
 
@@ -169,11 +171,12 @@ def check_oneworld_aa(origin, date_str):
 
 
 def create_ua_session():
-  """สร้าง Session และแวะเก็บ Cookie จากหน้าเว็บหลักของ United ก่อนยิง API"""
-  session = cffi_requests.Session(impersonate="chrome124")
+  """สร้าง Session และแวะเก็บ Cookie จากหน้าเว็บหลักของ United"""
+  browser_profile = random.choice(["chrome124", "chrome120", "safari17_0"])
+  session = cffi_requests.Session(impersonate=browser_profile)
   try:
     session.get("https://www.united.com/en/us", timeout=20)
-    # ดึง Token/Cookie สำหรับค้นหาเที่ยวบิน
+    time.sleep(random.uniform(2.0, 4.0))
     token_res = session.get(
         "https://www.united.com/api/token/anonymous",
         headers={
@@ -236,7 +239,16 @@ def check_star_alliance_ua(session, origin, date_str):
   }
 
   try:
+    # หน่วงเวลาสุ่ม 4-7 วินาทีก่อนยิงแต่ละรอบเพื่อป้องกัน HTTP 429
+    time.sleep(random.uniform(4.0, 7.0))
     response = session.post(url, headers=headers, json=payload, timeout=25)
+
+    # หากยังติด 429 ให้รอ 10 วินาทีและสร้าง Session ใหม่ลองอีกครั้ง
+    if response.status_code == 429:
+      time.sleep(10)
+      session = create_ua_session()
+      response = session.post(url, headers=headers, json=payload, timeout=25)
+
     if response.status_code != 200:
       return (
           [],
@@ -296,7 +308,6 @@ def main():
   scan_logs = []
   state_changed = False
 
-  # สร้าง Session สำหรับ United Airlines เพียงครั้งเดียวและใช้ซ้ำทุกรอบค้นหา
   ua_session = create_ua_session()
 
   for date_str in TARGET_DATES:
