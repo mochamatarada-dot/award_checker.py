@@ -24,7 +24,6 @@ def load_state():
   if os.path.exists(STATE_FILE):
     with open(STATE_FILE, "r", encoding="utf-8") as f:
       data = json.load(f)
-      # รองรับทั้งโครงสร้างเก่า (list) และโครงสร้างใหม่ (dict)
       if isinstance(data, list):
         return {"notified_ids": data, "last_daily_report": ""}
       return data
@@ -50,7 +49,8 @@ def send_telegram(message):
   print("Telegram API status:", res.status_code)
 
 
-def check_aa_awards(origin, date_str):
+def check_oneworld_aa(origin, date_str):
+  """เช็กกลุ่ม oneworld (JAL บินตรง + Cathay Pacific ต่อเครื่อง) ผ่าน American Airlines API"""
   url = "https://www.aa.com/booking/api/search/itinerary"
   headers = {
       "User-Agent": (
@@ -73,7 +73,7 @@ def check_aa_awards(origin, date_str):
           "departureDate": date_str,
           "destination": DESTINATION,
           "destinationNearbyAirports": False,
-          "maxStops": 0,
+          "maxStops": 1,  # 1 = รวมทั้งบินตรง (JAL) และแวะพัก 1 ครั้ง (Cathay Pacific)
           "origin": origin,
           "originNearbyAirports": False,
       }],
@@ -88,9 +88,10 @@ def check_aa_awards(origin, date_str):
   try:
     response = requests.post(url, headers=headers, json=payload, timeout=20)
     if response.status_code != 200:
-      status_msg = f"[{origin} {date_str}] HTTP {response.status_code}"
-      print(status_msg)
-      return [], f"❌ {origin} ({date_str}): เชื่อมต่อไม่ได้ (HTTP {response.status_code})"
+      return (
+          [],
+          f"❌ [oneworld/AA] {origin} ({date_str}): HTTP {response.status_code}",
+      )
 
     data = response.json()
     found_flights = []
@@ -100,9 +101,16 @@ def check_aa_awards(origin, date_str):
       if not segments:
         continue
 
-      carrier = segments[0].get("flight", {}).get("carrierCode", "")
-      flight_num = segments[0].get("flight", {}).get("flightNumber", "")
+      # สร้างรหัสเที่ยวบินรวม (รองรับทั้งบินตรงและต่อเครื่อง)
+      flight_codes = []
+      for seg in segments:
+        c = seg.get("flight", {}).get("carrierCode", "")
+        n = seg.get("flight", {}).get("flightNumber", "")
+        flight_codes.append(f"{c}{n}")
+      flight_str = " / ".join(flight_codes)
       dep_time = segments[0].get("departureDateTime", "")
+      stops = len(segments) - 1
+      stop_text = "บินตรง" if stops == 0 else f"ต่อเครื่อง {stops} จุด"
 
       pricing_detail = slice_info.get("pricingDetail", [])
       available_cabins = []
@@ -111,24 +119,127 @@ def check_aa_awards(origin, date_str):
           cabin = price.get("productType", "Unknown")
           miles = price.get("perPassengerAwardPoints", 0)
           seats = price.get("seatsRemaining", 0)
-          available_cabins.append(f"{cabin} ({seats} ที่นั่ง / {miles:,} ไมล์)")
+          available_cabins.append(
+              f"{cabin} ({seats} ที่นั่ง / {miles:,} ไมล์ AA)"
+          )
 
       if available_cabins:
-        flight_id = f"{date_str}_{origin}_{carrier}{flight_num}_{','.join(available_cabins)}"
+        flight_id = f"OW_{date_str}_{origin}_{flight_str}_{','.join(available_cabins)}"
         found_flights.append({
             "id": flight_id,
-            "carrier": carrier,
-            "flight": f"{carrier}{flight_num}",
+            "alliance": "oneworld (JAL / Cathay)",
+            "flight": f"{flight_str} ({stop_text})",
             "route": f"{origin} -> {DESTINATION}",
             "date": date_str,
             "dep_time": dep_time,
             "cabins": available_cabins,
         })
-    return found_flights, f"✅ {origin} ({date_str}): เช็กสำเร็จ (ว่าง {len(found_flights)} ไฟลต์)"
+    return (
+        found_flights,
+        f"✅ [oneworld] {origin} ({date_str}): ว่าง {len(found_flights)} ไฟลต์",
+    )
 
   except Exception as e:
-    print(f"Error checking {origin} on {date_str}: {e}")
-    return [], f"⚠️ {origin} ({date_str}): Error ({str(e)[:40]})"
+    return [], f"⚠️ [oneworld] {origin} ({date_str}): Error ({str(e)[:30]})"
+
+
+def check_star_alliance_ua(origin, date_str):
+  """เช็กกลุ่ม Star Alliance (ANA / การบินไทย TG) ผ่าน United Airlines API"""
+  url = "https://www.united.com/api/flight/FetchFlights"
+  headers = {
+      "User-Agent": (
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+          " (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+      ),
+      "Accept": "application/json",
+      "Content-Type": "application/json",
+      "Origin": "https://www.united.com",
+      "Referer": "https://www.united.com/en/us/fsr/choose-flights",
+  }
+
+  payload = {
+      "SearchTypeSelection": 1,
+      "SortType": "bestmatches",
+      "SortTypeDescending": False,
+      "Trips": [{
+          "Origin": origin,
+          "Destination": DESTINATION,
+          "DepartDate": date_str,
+          "Index": 1,
+          "TripIndex": 1,
+          "SearchRadiusMilesOrigin": 0,
+          "SearchRadiusMilesDestination": 0,
+          "DepartTimeApprox": 0,
+          "SearchFiltersIn": {
+              "StopCountMax": 0,  # 0 = เน้นบินตรง (ANA / การบินไทย)
+              "StopCountMin": 0,
+              "CarrierDefault": True,
+              "CarrierPartners": True,
+          },
+      }],
+      "CabinPreferenceMain": "economy",
+      "PaxInfoList": [{"PaxType": 1}],
+      "AwardTravel": True,
+      "NGRP": True,
+      "CalendarLengthOfStay": 0,
+      "PetCount": 0,
+      "RecentSearchKey": f"{origin}{DESTINATION}{date_str}",
+      "Characteristics": [
+          {"Code": "SOFT_LOGGED_IN", "Value": False},
+          {"Code": "UsePassedCartId", "Value": False},
+      ],
+  }
+
+  try:
+    response = requests.post(url, headers=headers, json=payload, timeout=20)
+    if response.status_code != 200:
+      return (
+          [],
+          f"❌ [Star Alliance/UA] {origin} ({date_str}): HTTP"
+          f" {response.status_code}",
+      )
+
+    data = response.json()
+    found_flights = []
+
+    trips = data.get("data", {}).get("Trips", [])
+    for trip in trips:
+      for flight in trip.get("Flights", []):
+        carrier = flight.get("MarketingCarrier", "")
+        flight_num = flight.get("FlightNumber", "")
+        dep_time = flight.get("DepartDateTime", "")
+
+        available_cabins = []
+        for prod in flight.get("Products", []):
+          prices = prod.get("Prices", [])
+          if prices and prod.get("BookingCode"):
+            cabin_name = prod.get("Description", prod.get("CabinType", "Award"))
+            miles = prices[0].get("Amount", 0)
+            if miles > 0:
+              available_cabins.append(f"{cabin_name} ({miles:,} ไมล์ UA)")
+
+        if available_cabins:
+          flight_id = f"SA_{date_str}_{origin}_{carrier}{flight_num}_{','.join(available_cabins)}"
+          found_flights.append({
+              "id": flight_id,
+              "alliance": "Star Alliance (ANA / TG)",
+              "flight": f"{carrier}{flight_num} (บินตรง)",
+              "route": f"{origin} -> {DESTINATION}",
+              "date": date_str,
+              "dep_time": dep_time,
+              "cabins": available_cabins,
+          })
+    return (
+        found_flights,
+        f"✅ [Star Alliance] {origin} ({date_str}): ว่าง {len(found_flights)}"
+        " ไฟลต์",
+    )
+
+  except Exception as e:
+    return (
+        [],
+        f"⚠️ [Star Alliance] {origin} ({date_str}): Error ({str(e)[:30]})",
+    )
 
 
 def main():
@@ -140,17 +251,21 @@ def main():
   scan_logs = []
   state_changed = False
 
-  # 1. เช็กที่นั่งว่างทุกครั้งที่รัน
+  # 1. สแกนทั้ง 2 พันธมิตร (oneworld + Star Alliance)
   for date_str in TARGET_DATES:
     for origin in ORIGINS:
-      flights, log_text = check_aa_awards(origin, date_str)
-      scan_logs.append(log_text)
-      for f in flights:
+      ow_flights, ow_log = check_oneworld_aa(origin, date_str)
+      sa_flights, sa_log = check_star_alliance_ua(origin, date_str)
+
+      scan_logs.append(ow_log)
+      scan_logs.append(sa_log)
+
+      for f in ow_flights + sa_flights:
         if f["id"] not in notified_set:
           msg = (
-              "✈️ <b>พบที่นั่งรางวัลว่าง!</b>\n"
+              f"✈️ <b>พบที่นั่งรางวัลว่าง! [{f['alliance']}]</b>\n"
               f"📅 <b>วันที่:</b> {f['date']}\n"
-              f"🛫 <b>เส้นทาง:</b> {f['route']} (ไฟลต์ {f['flight']})\n"
+              f"🛫 <b>เส้นทาง:</b> {f['route']} — <b>{f['flight']}</b>\n"
               f"🕒 <b>เวลาออก:</b> {f['dep_time']}\n"
               "💺 <b>ชั้นโดยสารที่ว่าง:</b>\n- "
               + "\n- ".join(f["cabins"])
@@ -160,7 +275,7 @@ def main():
           new_alerts += 1
           state_changed = True
 
-  # 2. เช็กเงื่อนไขการส่งรายงานประจำวัน (ส่งวันละ 1 ครั้ง ช่วง 09:00 น. เวลาไทย)
+  # 2. ส่งรายงานประจำวัน (วันละ 1 ครั้ง ช่วง 09:00 น. เวลาไทย)
   now_bkk = get_bkk_now()
   today_str = now_bkk.strftime("%Y-%m-%d")
 
@@ -171,21 +286,20 @@ def main():
   ):
     summary_msg = (
         f"📅 <b>รายงานประจำวัน ({today_str} | {now_bkk.strftime('%H:%M')} น.)</b>\n"
-        "ยังไม่มีที่นั่งรางวัลว่างเพิ่มเติม:\n\n" + "\n".join(scan_logs)
+        "สรุปผลการสแกนทั้ง 2 พันธมิตร:\n\n" + "\n".join(scan_logs)
     )
     send_telegram(summary_msg)
     last_daily_report = today_str
     state_changed = True
     print("Sent daily status report.")
 
-  # บันทึกสถานะลงไฟล์เพื่อป้องกันการส่งซ้ำ
   if state_changed:
     state["notified_ids"] = list(notified_set)
     state["last_daily_report"] = last_daily_report
     save_state(state)
     print("Updated state file.")
   else:
-    print("No new alerts and not time for daily report.")
+    print("Scan finished. No new alerts.")
 
 
 if __name__ == "__main__":
