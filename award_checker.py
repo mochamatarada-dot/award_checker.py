@@ -168,8 +168,32 @@ def check_oneworld_aa(origin, date_str):
     return [], f"⚠️ [oneworld] {origin} ({date_str}): Error ({str(e)[:30]})"
 
 
-def check_star_alliance_ua(origin, date_str):
-  """เช็กกลุ่ม Star Alliance (ANA / การบินไทย TG) ผ่าน United Airlines API ด้วยตัวจำลองเบราว์เซอร์"""
+def create_ua_session():
+  """สร้าง Session และแวะเก็บ Cookie จากหน้าเว็บหลักของ United ก่อนยิง API"""
+  session = cffi_requests.Session(impersonate="chrome124")
+  try:
+    session.get("https://www.united.com/en/us", timeout=20)
+    # ดึง Token/Cookie สำหรับค้นหาเที่ยวบิน
+    token_res = session.get(
+        "https://www.united.com/api/token/anonymous",
+        headers={
+            "Accept": "application/json",
+            "Referer": "https://www.united.com/en/us",
+        },
+        timeout=15,
+    )
+    if token_res.status_code == 200:
+      token_data = token_res.json()
+      bearer = token_data.get("data", {}).get("token", {}).get("hash", "")
+      if bearer:
+        session.headers.update({"X-Authorization-Api": f"bearer {bearer}"})
+  except Exception as e:
+    print("UA Session init warning:", e)
+  return session
+
+
+def check_star_alliance_ua(session, origin, date_str):
+  """เช็กกลุ่ม Star Alliance (ANA / การบินไทย TG) ผ่าน United Airlines API"""
   url = "https://www.united.com/api/flight/FetchFlights"
   headers = {
       "Accept": "application/json",
@@ -212,10 +236,7 @@ def check_star_alliance_ua(origin, date_str):
   }
 
   try:
-    # ใช้ curl_cffi ปลอมลายนิ้วมือเป็น Chrome 124 เพื่อหลบระบบบล็อกของ United
-    response = cffi_requests.post(
-        url, headers=headers, json=payload, impersonate="chrome124", timeout=25
-    )
+    response = session.post(url, headers=headers, json=payload, timeout=25)
     if response.status_code != 200:
       return (
           [],
@@ -275,10 +296,13 @@ def main():
   scan_logs = []
   state_changed = False
 
+  # สร้าง Session สำหรับ United Airlines เพียงครั้งเดียวและใช้ซ้ำทุกรอบค้นหา
+  ua_session = create_ua_session()
+
   for date_str in TARGET_DATES:
     for origin in ORIGINS:
       ow_flights, ow_log = check_oneworld_aa(origin, date_str)
-      sa_flights, sa_log = check_star_alliance_ua(origin, date_str)
+      sa_flights, sa_log = check_star_alliance_ua(ua_session, origin, date_str)
 
       scan_logs.append(ow_log)
       scan_logs.append(sa_log)
