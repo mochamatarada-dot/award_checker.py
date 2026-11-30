@@ -1,10 +1,14 @@
 from datetime import datetime, timedelta, timezone
 import json
 import os
+import re
 import requests
 
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
+LINE_CHANNEL_ACCESS_TOKEN = os.environ.get("LINE_CHANNEL_ACCESS_TOKEN")
+LINE_USER_ID = os.environ.get("LINE_USER_ID")
+GITHUB_EVENT_NAME = os.environ.get("GITHUB_EVENT_NAME", "")
 
 TARGET_DATES = ["2027-10-25", "2027-10-26"]
 ORIGINS = ["NRT", "HND"]
@@ -35,18 +39,41 @@ def save_state(state):
     json.dump(state, f, indent=2)
 
 
-def send_telegram(message):
-  if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-    print("Missing Telegram credentials. Message:", message)
-    return
-  url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
-  payload = {
-      "chat_id": TELEGRAM_CHAT_ID,
-      "text": message,
-      "parse_mode": "HTML",
-  }
-  res = requests.post(url, json=payload, timeout=15)
-  print("Telegram API status:", res.status_code)
+def send_notifications(html_message):
+  """ส่งแจ้งเตือนทั้ง Telegram และ LINE พร้อมกัน"""
+  # 1. ส่งเข้า Telegram
+  if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
+    tg_url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+    tg_payload = {
+        "chat_id": TELEGRAM_CHAT_ID,
+        "text": html_message,
+        "parse_mode": "HTML",
+    }
+    try:
+      res = requests.post(tg_url, json=tg_payload, timeout=15)
+      print("Telegram status:", res.status_code)
+    except Exception as e:
+      print("Telegram error:", e)
+
+  # 2. ส่งเข้า LINE (ล้างแท็ก HTML ออกให้อัตโนมัติ)
+  if LINE_CHANNEL_ACCESS_TOKEN and LINE_USER_ID:
+    plain_text = re.sub(r"<[^>]+>", "", html_message)
+    line_url = "https://api.line.me/v2/bot/message/push"
+    line_headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {LINE_CHANNEL_ACCESS_TOKEN}",
+    }
+    line_payload = {
+        "to": LINE_USER_ID,
+        "messages": [{"type": "text", "text": plain_text}],
+    }
+    try:
+      res = requests.post(
+          line_url, headers=line_headers, json=line_payload, timeout=15
+      )
+      print("LINE status:", res.status_code, res.text)
+    except Exception as e:
+      print("LINE error:", e)
 
 
 def check_oneworld_aa(origin, date_str):
@@ -73,7 +100,7 @@ def check_oneworld_aa(origin, date_str):
           "departureDate": date_str,
           "destination": DESTINATION,
           "destinationNearbyAirports": False,
-          "maxStops": 1,  # 1 = รวมทั้งบินตรง (JAL) และแวะพัก 1 ครั้ง (Cathay Pacific)
+          "maxStops": 1,
           "origin": origin,
           "originNearbyAirports": False,
       }],
@@ -101,7 +128,6 @@ def check_oneworld_aa(origin, date_str):
       if not segments:
         continue
 
-      # สร้างรหัสเที่ยวบินรวม (รองรับทั้งบินตรงและต่อเครื่อง)
       flight_codes = []
       for seg in segments:
         c = seg.get("flight", {}).get("carrierCode", "")
@@ -171,7 +197,7 @@ def check_star_alliance_ua(origin, date_str):
           "SearchRadiusMilesDestination": 0,
           "DepartTimeApprox": 0,
           "SearchFiltersIn": {
-              "StopCountMax": 0,  # 0 = เน้นบินตรง (ANA / การบินไทย)
+              "StopCountMax": 0,
               "StopCountMin": 0,
               "CarrierDefault": True,
               "CarrierPartners": True,
@@ -251,7 +277,6 @@ def main():
   scan_logs = []
   state_changed = False
 
-  # 1. สแกนทั้ง 2 พันธมิตร (oneworld + Star Alliance)
   for date_str in TARGET_DATES:
     for origin in ORIGINS:
       ow_flights, ow_log = check_oneworld_aa(origin, date_str)
@@ -270,28 +295,32 @@ def main():
               "💺 <b>ชั้นโดยสารที่ว่าง:</b>\n- "
               + "\n- ".join(f["cabins"])
           )
-          send_telegram(msg)
+          send_notifications(msg)
           notified_set.add(f["id"])
           new_alerts += 1
           state_changed = True
 
-  # 2. ส่งรายงานประจำวัน (วันละ 1 ครั้ง ช่วง 09:00 น. เวลาไทย)
   now_bkk = get_bkk_now()
   today_str = now_bkk.strftime("%Y-%m-%d")
+  is_manual_run = GITHUB_EVENT_NAME == "workflow_dispatch"
+  is_daily_time = (
+      now_bkk.hour == DAILY_REPORT_HOUR_TH and last_daily_report != today_str
+  )
 
-  if (
-      new_alerts == 0
-      and now_bkk.hour == DAILY_REPORT_HOUR_TH
-      and last_daily_report != today_str
-  ):
+  # ส่งรายงานสรุปเมื่อ: (1) กดรันเองด้วยมือ หรือ (2) ถึงรอบรายงานประจำวันตอน 09:00 น.
+  if new_alerts == 0 and (is_manual_run or is_daily_time):
+    header_title = (
+        "ทดสอบการสแกน (Manual Run)" if is_manual_run else "รายงานประจำวัน"
+    )
     summary_msg = (
-        f"📅 <b>รายงานประจำวัน ({today_str} | {now_bkk.strftime('%H:%M')} น.)</b>\n"
+        f"📅 <b>{header_title} ({today_str} | {now_bkk.strftime('%H:%M')} น.)</b>\n"
         "สรุปผลการสแกนทั้ง 2 พันธมิตร:\n\n" + "\n".join(scan_logs)
     )
-    send_telegram(summary_msg)
-    last_daily_report = today_str
-    state_changed = True
-    print("Sent daily status report.")
+    send_notifications(summary_msg)
+    if is_daily_time:
+      last_daily_report = today_str
+      state_changed = True
+    print("Sent status report.")
 
   if state_changed:
     state["notified_ids"] = list(notified_set)
