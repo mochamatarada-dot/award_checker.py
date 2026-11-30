@@ -1,10 +1,7 @@
 from datetime import datetime, timedelta, timezone
 import json
 import os
-import random
 import re
-import time
-from curl_cffi import requests as cffi_requests
 import requests
 
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
@@ -118,7 +115,7 @@ def check_oneworld_aa(origin, date_str):
     if response.status_code != 200:
       return (
           [],
-          f"❌ [oneworld/AA] {origin} ({date_str}): HTTP {response.status_code}",
+          f"❌ {origin} ({date_str}): เชื่อมต่อไม่ได้ (HTTP {response.status_code})",
       )
 
     data = response.json()
@@ -154,7 +151,6 @@ def check_oneworld_aa(origin, date_str):
         flight_id = f"OW_{date_str}_{origin}_{flight_str}_{','.join(available_cabins)}"
         found_flights.append({
             "id": flight_id,
-            "alliance": "oneworld (JAL / Cathay)",
             "flight": f"{flight_str} ({stop_text})",
             "route": f"{origin} -> {DESTINATION}",
             "date": date_str,
@@ -163,95 +159,11 @@ def check_oneworld_aa(origin, date_str):
         })
     return (
         found_flights,
-        f"✅ [oneworld] {origin} ({date_str}): ว่าง {len(found_flights)} ไฟลต์",
+        f"✅ {origin} ({date_str}): ว่าง {len(found_flights)} ไฟลต์",
     )
 
   except Exception as e:
-    return [], f"⚠️ [oneworld] {origin} ({date_str}): Error ({str(e)[:30]})"
-
-
-def check_star_alliance_copa(origin, date_str):
-  """เช็กกลุ่ม Star Alliance (ANA / การบินไทย TG) ผ่าน Copa Airlines ConnectMiles API"""
-  url = "https://shopping.copaair.com/api/air-shopping/v1/search"
-  headers = {
-      "Accept": "application/json, text/plain, */*",
-      "Content-Type": "application/json",
-      "Origin": "https://shopping.copaair.com",
-      "Referer": "https://shopping.copaair.com/",
-      "x-client-id": "copa-web",
-  }
-
-  payload = {
-      "tripType": "ONE_WAY",
-      "isAward": True,
-      "passengers": {"adults": 1, "children": 0, "infants": 0},
-      "legs": [{
-          "origin": origin,
-          "destination": DESTINATION,
-          "departureDate": date_str,
-      }],
-      "cabin": "ECONOMY",
-      "includePartners": True,
-  }
-
-  try:
-    time.sleep(random.uniform(1.5, 3.0))
-    response = cffi_requests.post(
-        url, headers=headers, json=payload, impersonate="chrome124", timeout=25
-    )
-
-    if response.status_code != 200:
-      return (
-          [],
-          f"❌ [Star Alliance] {origin} ({date_str}): HTTP"
-          f" {response.status_code}",
-      )
-
-    data = response.json()
-    found_flights = []
-
-    itineraries = data.get("itineraries", data.get("data", {}).get("itineraries", []))
-    for itin in itineraries:
-      segments = itin.get("segments", [])
-      if not segments or len(segments) > 1:
-        continue  # เน้นเฉพาะบินตรง (ANA / การบินไทย TG)
-
-      seg = segments[0]
-      carrier = seg.get("carrierCode", seg.get("airlineCode", ""))
-      flight_num = seg.get("flightNumber", "")
-      dep_time = seg.get("departureDateTime", "")
-
-      available_cabins = []
-      fares = itin.get("fares", itin.get("cabins", []))
-      for fare in fares:
-        seats = fare.get("seatsAvailable", fare.get("remainingSeats", 0))
-        miles = fare.get("miles", fare.get("points", 0))
-        cabin_name = fare.get("cabinClass", fare.get("cabin", "Award"))
-        if seats > 0 or miles > 0:
-          available_cabins.append(f"{cabin_name} ({miles:,} ไมล์)")
-
-      if available_cabins:
-        flight_id = f"SA_{date_str}_{origin}_{carrier}{flight_num}_{','.join(available_cabins)}"
-        found_flights.append({
-            "id": flight_id,
-            "alliance": "Star Alliance (ANA / TG)",
-            "flight": f"{carrier}{flight_num} (บินตรง)",
-            "route": f"{origin} -> {DESTINATION}",
-            "date": date_str,
-            "dep_time": dep_time,
-            "cabins": available_cabins,
-        })
-    return (
-        found_flights,
-        f"✅ [Star Alliance] {origin} ({date_str}): ว่าง {len(found_flights)}"
-        " ไฟลต์",
-    )
-
-  except Exception as e:
-    return (
-        [],
-        f"⚠️ [Star Alliance] {origin} ({date_str}): Error ({str(e)[:30]})",
-    )
+    return [], f"⚠️ {origin} ({date_str}): Error ({str(e)[:30]})"
 
 
 def main():
@@ -265,16 +177,13 @@ def main():
 
   for date_str in TARGET_DATES:
     for origin in ORIGINS:
-      ow_flights, ow_log = check_oneworld_aa(origin, date_str)
-      sa_flights, sa_log = check_star_alliance_copa(origin, date_str)
+      flights, log_text = check_oneworld_aa(origin, date_str)
+      scan_logs.append(log_text)
 
-      scan_logs.append(ow_log)
-      scan_logs.append(sa_log)
-
-      for f in ow_flights + sa_flights:
+      for f in flights:
         if f["id"] not in notified_set:
           msg = (
-              f"✈️ <b>พบที่นั่งรางวัลว่าง! [{f['alliance']}]</b>\n"
+              "✈️ <b>พบที่นั่งรางวัลว่าง! [oneworld: JAL / Cathay]</b>\n"
               f"📅 <b>วันที่:</b> {f['date']}\n"
               f"🛫 <b>เส้นทาง:</b> {f['route']} — <b>{f['flight']}</b>\n"
               f"🕒 <b>เวลาออก:</b> {f['dep_time']}\n"
@@ -299,7 +208,8 @@ def main():
     )
     summary_msg = (
         f"📅 <b>{header_title} ({today_str} | {now_bkk.strftime('%H:%M')} น.)</b>\n"
-        "สรุปผลการสแกนทั้ง 2 พันธมิตร:\n\n" + "\n".join(scan_logs)
+        "สรุปผลการสแกน oneworld (JAL / Cathay Pacific):\n\n"
+        + "\n".join(scan_logs)
     )
     send_notifications(summary_msg)
     if is_daily_time:
@@ -318,3 +228,4 @@ def main():
 
 if __name__ == "__main__":
   main()
+  
