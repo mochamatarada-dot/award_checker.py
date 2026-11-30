@@ -170,122 +170,77 @@ def check_oneworld_aa(origin, date_str):
     return [], f"⚠️ [oneworld] {origin} ({date_str}): Error ({str(e)[:30]})"
 
 
-def create_ua_session():
-  """สร้าง Session และแวะเก็บ Cookie จากหน้าเว็บหลักของ United"""
-  browser_profile = random.choice(["chrome124", "chrome120", "safari17_0"])
-  session = cffi_requests.Session(impersonate=browser_profile)
-  try:
-    session.get("https://www.united.com/en/us", timeout=20)
-    time.sleep(random.uniform(2.0, 4.0))
-    token_res = session.get(
-        "https://www.united.com/api/token/anonymous",
-        headers={
-            "Accept": "application/json",
-            "Referer": "https://www.united.com/en/us",
-        },
-        timeout=15,
-    )
-    if token_res.status_code == 200:
-      token_data = token_res.json()
-      bearer = token_data.get("data", {}).get("token", {}).get("hash", "")
-      if bearer:
-        session.headers.update({"X-Authorization-Api": f"bearer {bearer}"})
-  except Exception as e:
-    print("UA Session init warning:", e)
-  return session
-
-
-def check_star_alliance_ua(session, origin, date_str):
-  """เช็กกลุ่ม Star Alliance (ANA / การบินไทย TG) ผ่าน United Airlines API"""
-  url = "https://www.united.com/api/flight/FetchFlights"
+def check_star_alliance_copa(origin, date_str):
+  """เช็กกลุ่ม Star Alliance (ANA / การบินไทย TG) ผ่าน Copa Airlines ConnectMiles API"""
+  url = "https://shopping.copaair.com/api/air-shopping/v1/search"
   headers = {
-      "Accept": "application/json",
+      "Accept": "application/json, text/plain, */*",
       "Content-Type": "application/json",
-      "Origin": "https://www.united.com",
-      "Referer": "https://www.united.com/en/us/fsr/choose-flights",
+      "Origin": "https://shopping.copaair.com",
+      "Referer": "https://shopping.copaair.com/",
+      "x-client-id": "copa-web",
   }
 
   payload = {
-      "SearchTypeSelection": 1,
-      "SortType": "bestmatches",
-      "SortTypeDescending": False,
-      "Trips": [{
-          "Origin": origin,
-          "Destination": DESTINATION,
-          "DepartDate": date_str,
-          "Index": 1,
-          "TripIndex": 1,
-          "SearchRadiusMilesOrigin": 0,
-          "SearchRadiusMilesDestination": 0,
-          "DepartTimeApprox": 0,
-          "SearchFiltersIn": {
-              "StopCountMax": 0,
-              "StopCountMin": 0,
-              "CarrierDefault": True,
-              "CarrierPartners": True,
-          },
+      "tripType": "ONE_WAY",
+      "isAward": True,
+      "passengers": {"adults": 1, "children": 0, "infants": 0},
+      "legs": [{
+          "origin": origin,
+          "destination": DESTINATION,
+          "departureDate": date_str,
       }],
-      "CabinPreferenceMain": "economy",
-      "PaxInfoList": [{"PaxType": 1}],
-      "AwardTravel": True,
-      "NGRP": True,
-      "CalendarLengthOfStay": 0,
-      "PetCount": 0,
-      "RecentSearchKey": f"{origin}{DESTINATION}{date_str}",
-      "Characteristics": [
-          {"Code": "SOFT_LOGGED_IN", "Value": False},
-          {"Code": "UsePassedCartId", "Value": False},
-      ],
+      "cabin": "ECONOMY",
+      "includePartners": True,
   }
 
   try:
-    # หน่วงเวลาสุ่ม 4-7 วินาทีก่อนยิงแต่ละรอบเพื่อป้องกัน HTTP 429
-    time.sleep(random.uniform(4.0, 7.0))
-    response = session.post(url, headers=headers, json=payload, timeout=25)
-
-    # หากยังติด 429 ให้รอ 10 วินาทีและสร้าง Session ใหม่ลองอีกครั้ง
-    if response.status_code == 429:
-      time.sleep(10)
-      session = create_ua_session()
-      response = session.post(url, headers=headers, json=payload, timeout=25)
+    time.sleep(random.uniform(1.5, 3.0))
+    response = cffi_requests.post(
+        url, headers=headers, json=payload, impersonate="chrome124", timeout=25
+    )
 
     if response.status_code != 200:
       return (
           [],
-          f"❌ [Star Alliance/UA] {origin} ({date_str}): HTTP"
+          f"❌ [Star Alliance] {origin} ({date_str}): HTTP"
           f" {response.status_code}",
       )
 
     data = response.json()
     found_flights = []
 
-    trips = data.get("data", {}).get("Trips", [])
-    for trip in trips:
-      for flight in trip.get("Flights", []):
-        carrier = flight.get("MarketingCarrier", "")
-        flight_num = flight.get("FlightNumber", "")
-        dep_time = flight.get("DepartDateTime", "")
+    itineraries = data.get("itineraries", data.get("data", {}).get("itineraries", []))
+    for itin in itineraries:
+      segments = itin.get("segments", [])
+      if not segments or len(segments) > 1:
+        continue  # เน้นเฉพาะบินตรง (ANA / การบินไทย TG)
 
-        available_cabins = []
-        for prod in flight.get("Products", []):
-          prices = prod.get("Prices", [])
-          if prices and prod.get("BookingCode"):
-            cabin_name = prod.get("Description", prod.get("CabinType", "Award"))
-            miles = prices[0].get("Amount", 0)
-            if miles > 0:
-              available_cabins.append(f"{cabin_name} ({miles:,} ไมล์ UA)")
+      seg = segments[0]
+      carrier = seg.get("carrierCode", seg.get("airlineCode", ""))
+      flight_num = seg.get("flightNumber", "")
+      dep_time = seg.get("departureDateTime", "")
 
-        if available_cabins:
-          flight_id = f"SA_{date_str}_{origin}_{carrier}{flight_num}_{','.join(available_cabins)}"
-          found_flights.append({
-              "id": flight_id,
-              "alliance": "Star Alliance (ANA / TG)",
-              "flight": f"{carrier}{flight_num} (บินตรง)",
-              "route": f"{origin} -> {DESTINATION}",
-              "date": date_str,
-              "dep_time": dep_time,
-              "cabins": available_cabins,
-          })
+      available_cabins = []
+      fares = itin.get("fares", itin.get("cabins", []))
+      for fare in fares:
+        seats = fare.get("seatsAvailable", fare.get("remainingSeats", 0))
+        miles = fare.get("miles", fare.get("points", 0))
+        cabin_name = fare.get("cabinClass", fare.get("cabin", "Award"))
+        if seats > 0 or miles > 0:
+          available_cabins.append(f"{cabin_name} ({miles:,} ไมล์)")
+
+      if available_cabins:
+        flight_id = f"SA_{date_str}_{origin}_{carrier}{flight_num}_{','.join(available_cabins)}"
+        found_flights.append({
+            "id": flight_id,
+            "alliance": "Star Alliance (ANA / TG)",
+            "flight": f"{carrier}{flight_num} (บินตรง)",
+            "route": f"{origin} -> {DESTINATION}",
+            "date": date_str,
+            "dep_time": dep_time,
+            "cabins": available_cabins,
+        })
     return (
         found_flights,
         f"✅ [Star Alliance] {origin} ({date_str}): ว่าง {len(found_flights)}"
@@ -308,12 +263,10 @@ def main():
   scan_logs = []
   state_changed = False
 
-  ua_session = create_ua_session()
-
   for date_str in TARGET_DATES:
     for origin in ORIGINS:
       ow_flights, ow_log = check_oneworld_aa(origin, date_str)
-      sa_flights, sa_log = check_star_alliance_ua(ua_session, origin, date_str)
+      sa_flights, sa_log = check_star_alliance_copa(origin, date_str)
 
       scan_logs.append(ow_log)
       scan_logs.append(sa_log)
