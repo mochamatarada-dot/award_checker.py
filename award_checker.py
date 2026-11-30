@@ -2,7 +2,6 @@ import json
 import os
 import requests
 
-# ดึงค่าจาก GitHub Secrets
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
 
@@ -10,6 +9,10 @@ TARGET_DATES = ["2027-10-25", "2027-10-26"]
 ORIGINS = ["NRT", "HND"]
 DESTINATION = "BKK"
 STATE_FILE = "notified_flights.json"
+
+# ตั้งค่า True = ส่งแจ้งเตือนเข้า Telegram แม้ยังไม่พบที่นั่งว่าง (เหมาะสำหรับทดสอบหรือเช็กรายรอบ)
+# ตั้งค่า False = ส่งแจ้งเตือนเฉพาะตอนพบที่นั่งว่างเท่านั้น
+NOTIFY_WHEN_EMPTY = True
 
 
 def load_notified():
@@ -34,14 +37,11 @@ def send_telegram(message):
       "text": message,
       "parse_mode": "HTML",
   }
-  requests.post(url, json=payload, timeout=15)
+  res = requests.post(url, json=payload, timeout=15)
+  print("Telegram API status:", res.status_code)
 
 
 def check_aa_awards(origin, date_str):
-  """
-    ดึงข้อมูลตั๋วรางวัลจาก AA Search API (ไม่ต้องล็อกอิน)
-    เพื่อเช็กโควตาที่นั่งว่างของ JAL (และพันธมิตร oneworld)
-    """
   url = "https://www.aa.com/booking/api/search/itinerary"
   headers = {
       "User-Agent": (
@@ -64,7 +64,7 @@ def check_aa_awards(origin, date_str):
           "departureDate": date_str,
           "destination": DESTINATION,
           "destinationNearbyAirports": False,
-          "maxStops": 0,  # 0 = บินตรงเท่านั้น (ถ้าเอาต่อเครื่องด้วยให้แก้เป็น None)
+          "maxStops": 0,
           "origin": origin,
           "originNearbyAirports": False,
       }],
@@ -79,8 +79,9 @@ def check_aa_awards(origin, date_str):
   try:
     response = requests.post(url, headers=headers, json=payload, timeout=20)
     if response.status_code != 200:
-      print(f"[{origin} {date_str}] HTTP {response.status_code}")
-      return []
+      status_msg = f"[{origin} {date_str}] HTTP {response.status_code}"
+      print(status_msg)
+      return [], f"❌ {origin} ({date_str}): เชื่อมต่อไม่ได้ (HTTP {response.status_code})"
 
     data = response.json()
     found_flights = []
@@ -94,7 +95,6 @@ def check_aa_awards(origin, date_str):
       flight_num = segments[0].get("flight", {}).get("flightNumber", "")
       dep_time = segments[0].get("departureDateTime", "")
 
-      # เช็กชั้นโดยสารที่ว่างและราคาไมล์
       pricing_detail = slice_info.get("pricingDetail", [])
       available_cabins = []
       for price in pricing_detail:
@@ -115,20 +115,22 @@ def check_aa_awards(origin, date_str):
             "dep_time": dep_time,
             "cabins": available_cabins,
         })
-    return found_flights
+    return found_flights, f"✅ {origin} ({date_str}): เช็กสำเร็จ (ว่าง {len(found_flights)} ไฟลต์)"
 
   except Exception as e:
     print(f"Error checking {origin} on {date_str}: {e}")
-    return []
+    return [], f"⚠️ {origin} ({date_str}): Error ({str(e)[:40]})"
 
 
 def main():
   notified = load_notified()
   new_alerts = 0
+  scan_logs = []
 
   for date_str in TARGET_DATES:
     for origin in ORIGINS:
-      flights = check_aa_awards(origin, date_str)
+      flights, log_text = check_aa_awards(origin, date_str)
+      scan_logs.append(log_text)
       for f in flights:
         if f["id"] not in notified:
           msg = (
@@ -148,6 +150,12 @@ def main():
     print(f"Sent {new_alerts} new alerts.")
   else:
     print("No new award seats found.")
+    if NOTIFY_WHEN_EMPTY:
+      summary_msg = (
+          "🔍 <b>รายงานการเช็กตั๋วแลกไมล์ (ยังไม่พบที่นั่งว่าง)</b>\n\n"
+          + "\n".join(scan_logs)
+      )
+      send_telegram(summary_msg)
 
 
 if __name__ == "__main__":
