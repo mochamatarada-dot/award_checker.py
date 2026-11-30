@@ -210,6 +210,8 @@ def main():
         f"📅 <b>{header_title} ({today_str} | {now_bkk.strftime('%H:%M')} น.)</b>\n"
         "สรุปผลการสแกน oneworld (JAL / Cathay Pacific):\n\n"
         + "\n".join(scan_logs)
+        + "\n\n🔍 เช็กฝั่ง Star Alliance (ANA / การบินไทย) ต่อ:\n"
+        "https://roame.travel/"
     )
     send_notifications(summary_msg)
     if is_daily_time:
@@ -228,4 +230,3 @@ def main():
 
 if __name__ == "__main__":
   main()
-  
