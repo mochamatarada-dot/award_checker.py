@@ -15,7 +15,7 @@ ORIGINS = ["NRT", "HND"]
 DESTINATION = "BKK"
 STATE_FILE = "notified_flights.json"
 
-# ตั้งเวลาส่งรายงานประจำวัน (ชั่วโมงตามเวลาไทย 0-23 เช่น 9 = ช่วง 09:00-09:59 น.)
+# ตั้งเวลาส่งรายงานประจำวัน (ชั่วโมงตามเวลาไทย 0-23 เช่น 9 = ตั้งแต่ 09:00 น. เป็นต้นไป)
 DAILY_REPORT_HOUR_TH = 9
 
 
@@ -197,14 +197,18 @@ def main():
 
   now_bkk = get_bkk_now()
   today_str = now_bkk.strftime("%Y-%m-%d")
-  is_manual_run = GITHUB_EVENT_NAME == "workflow_dispatch"
-  is_daily_time = (
-      now_bkk.hour == DAILY_REPORT_HOUR_TH and last_daily_report != today_str
+
+  # เช็กว่าถึงเวลา 09:00 น. หรือยัง (ถ้าเลย 09:00 น. แล้วและวันนี้ยังไม่เคยส่ง ให้ส่งทันที)
+  is_daily_due = (
+      now_bkk.hour >= DAILY_REPORT_HOUR_TH and last_daily_report != today_str
   )
 
-  if new_alerts == 0 and (is_manual_run or is_daily_time):
+  # กรณีกดรันทดสอบเองผ่านหน้าเว็บ GitHub (และยังไม่ถึงเวลาส่งประจำวันหรือวันนี้ส่งไปแล้ว)
+  is_manual_run = GITHUB_EVENT_NAME == "workflow_dispatch" and not is_daily_due
+
+  if new_alerts == 0 and (is_daily_due or is_manual_run):
     header_title = (
-        "ทดสอบการสแกน (Manual Run)" if is_manual_run else "รายงานประจำวัน"
+        "รายงานประจำวัน" if is_daily_due else "ทดสอบการสแกน (Manual Run)"
     )
     summary_msg = (
         f"📅 <b>{header_title} ({today_str} | {now_bkk.strftime('%H:%M')} น.)</b>\n"
@@ -214,7 +218,7 @@ def main():
         "https://roame.travel/"
     )
     send_notifications(summary_msg)
-    if is_daily_time:
+    if is_daily_due:
       last_daily_report = today_str
       state_changed = True
     print("Sent status report.")
