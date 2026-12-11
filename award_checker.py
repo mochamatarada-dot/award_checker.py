@@ -14,142 +14,201 @@ TARGET_DATES = ["2027-10-25", "2027-10-26"]
 ORIGINS = ["NRT", "HND"]
 DESTINATION = "BKK"
 STATE_FILE = "notified_flights.json"
-
-# ตั้งเวลาส่งรายงานประจำวัน (ชั่วโมงตามเวลาไทย 0-23 เช่น 9 = ช่วง 09:00-09:59 น.)
 DAILY_REPORT_HOUR_TH = 9
 
 
 def get_bkk_now():
-  tz_bkk = timezone(timedelta(hours=7))
-  return datetime.now(tz_bkk)
+    tz_bkk = timezone(timedelta(hours=7))
+    return datetime.now(tz_bkk)
 
 
 def load_state():
-  if os.path.exists(STATE_FILE):
-    with open(STATE_FILE, "r", encoding="utf-8") as f:
-      data = json.load(f)
-      if isinstance(data, list):
-        return {"notified_ids": data, "last_daily_report": ""}
-      return data
-  return {"notified_ids": [], "last_daily_report": ""}
+    if os.path.exists(STATE_FILE):
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            if isinstance(data, list):
+                return {"notified_ids": data, "last_daily_report": ""}
+            return data
+    return {"notified_ids": [], "last_daily_report": ""}
 
 
 def save_state(state):
-  with open(STATE_FILE, "w", encoding="utf-8") as f:
-    json.dump(state, f, indent=2)
+    with open(STATE_FILE, "w", encoding="utf-8") as f:
+        json.dump(state, f, indent=2)
 
 
 def send_notifications(html_message):
-  """ส่งแจ้งเตือนทั้ง Telegram และ LINE พร้อมกัน"""
-  if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
-    tg_url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
-    tg_payload = {
-        "chat_id": TELEGRAM_CHAT_ID,
-        "text": html_message,
-        "parse_mode": "HTML",
-    }
-    try:
-      res = requests.post(tg_url, json=tg_payload, timeout=15)
-      print("Telegram status:", res.status_code)
-    except Exception as e:
-      print("Telegram error:", e)
+    if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
+        tg_url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+        tg_payload = {
+            "chat_id": TELEGRAM_CHAT_ID,
+            "text": html_message,
+            "parse_mode": "HTML",
+        }
+        try:
+            res = requests.post(tg_url, json=tg_payload, timeout=15)
+            print("Telegram status:", res.status_code)
+        except Exception as e:
+            print("Telegram error:", e)
 
-  if LINE_CHANNEL_ACCESS_TOKEN and LINE_USER_ID:
-    plain_text = re.sub(r"<[^>]+>", "", html_message)
-    line_url = "https://api.line.me/v2/bot/message/push"
-    line_headers = {
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {LINE_CHANNEL_ACCESS_TOKEN}",
-    }
-    line_payload = {
-        "to": LINE_USER_ID,
-        "messages": [{"type": "text", "text": plain_text}],
-    }
-    try:
-      res = requests.post(
-          line_url, headers=line_headers, json=line_payload, timeout=15
-      )
-      print("LINE status:", res.status_code)
-    except Exception as e:
-      print("LINE error:", e)
+    if LINE_CHANNEL_ACCESS_TOKEN and LINE_USER_ID:
+        plain_text = re.sub(r"<[^>]+>", "", html_message)
+        line_url = "https://api.line.me/v2/bot/message/push"
+        line_headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {LINE_CHANNEL_ACCESS_TOKEN}",
+        }
+        line_payload = {
+            "to": LINE_USER_ID,
+            "messages": [{"type": "text", "text": plain_text}],
+        }
+        try:
+            res = requests.post(line_url, headers=line_headers, json=line_payload, timeout=15)
+            print("LINE status:", res.status_code)
+        except Exception as e:
+            print("LINE error:", e)
 
 
 def check_oneworld_aa(origin, date_str):
-  """เช็กกลุ่ม oneworld (JAL บินตรง + Cathay Pacific ต่อเครื่อง) ผ่าน American Airlines API"""
-  url = "https://www.aa.com/booking/api/search/itinerary"
-  headers = {
-      "User-Agent": (
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-          " (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
-      ),
-      "Accept": "application/json, text/plain, */*",
-      "Content-Type": "application/json",
-      "Origin": "https://www.aa.com",
-      "Referer": "https://www.aa.com/booking/find-flights",
-  }
+    url = "https://www.aa.com/booking/api/search/itinerary"
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+        "Accept": "application/json, text/plain, */*",
+        "Content-Type": "application/json",
+        "Origin": "https://www.aa.com",
+        "Referer": "https://www.aa.com/booking/find-flights",
+    }
+    payload = {
+        "metadata": {"selectedProducts": [], "tripType": "OneWay", "udo": {}},
+        "passengers": [{"type": "adult", "count": 1}],
+        "requestHeader": {"clientId": "AAcom"},
+        "slices": [{
+            "allCarriers": True,
+            "cabin": "",
+            "departureDate": date_str,
+            "destination": DESTINATION,
+            "destinationNearbyAirports": False,
+            "maxStops": 1,
+            "origin": origin,
+            "originNearbyAirports": False,
+        }],
+        "tripOptions": {
+            "searchType": "Award",
+            "corporateBooking": False,
+            "locale": "en_US",
+        },
+        "loyaltyInfo": None,
+    }
 
-  payload = {
-      "metadata": {"selectedProducts": [], "tripType": "OneWay", "udo": {}},
-      "passengers": [{"type": "adult", "count": 1}],
-      "requestHeader": {"clientId": "AAcom"},
-      "slices": [{
-          "allCarriers": True,
-          "cabin": "",
-          "departureDate": date_str,
-          "destination": DESTINATION,
-          "destinationNearbyAirports": False,
-          "maxStops": 1,
-          "origin": origin,
-          "originNearbyAirports": False,
-      }],
-      "tripOptions": {
-          "searchType": "Award",
-          "corporateBooking": False,
-          "locale": "en_US",
-      },
-      "loyaltyInfo": None,
-  }
+    try:
+        response = requests.post(url, headers=headers, json=payload, timeout=20)
+        if response.status_code != 200:
+            return [], f"❌ {origin} ({date_str}): เชื่อมต่อไม่ได้ (HTTP {response.status_code})"
 
-  try:
-    response = requests.post(url, headers=headers, json=payload, timeout=20)
-    if response.status_code != 200:
-      return (
-          [],
-          f"❌ {origin} ({date_str}): เชื่อมต่อไม่ได้ (HTTP {response.status_code})",
-      )
+        data = response.json()
+        found_flights = []
 
-    data = response.json()
-    found_flights = []
+        for slice_info in data.get("slices", []):
+            segments = slice_info.get("segments", [])
+            if not segments:
+                continue
 
-    for slice_info in data.get("slices", []):
-      segments = slice_info.get("segments", [])
-      if not segments:
-        continue
+            flight_codes = []
+            for seg in segments:
+                c = seg.get("flight", {}).get("carrierCode", "")
+                n = seg.get("flight", {}).get("flightNumber", "")
+                flight_codes.append(f"{c}{n}")
+            flight_str = " / ".join(flight_codes)
+            dep_time = segments[0].get("departureDateTime", "")
+            stops = len(segments) - 1
+            stop_text = "บินตรง" if stops == 0 else f"ต่อเครื่อง {stops} จุด"
 
-      flight_codes = []
-      for seg in segments:
-        c = seg.get("flight", {}).get("carrierCode", "")
-        n = seg.get("flight", {}).get("flightNumber", "")
-        flight_codes.append(f"{c}{n}")
-      flight_str = " / ".join(flight_codes)
-      dep_time = segments[0].get("departureDateTime", "")
-      stops = len(segments) - 1
-      stop_text = "บินตรง" if stops == 0 else f"ต่อเครื่อง {stops} จุด"
+            pricing_detail = slice_info.get("pricingDetail", [])
+            available_cabins = []
+            for price in pricing_detail:
+                if price.get("seatsRemaining", 0) > 0:
+                    cabin = price.get("productType", "Unknown")
+                    miles = price.get("perPassengerAwardPoints", 0)
+                    seats = price.get("seatsRemaining", 0)
+                    available_cabins.append(f"{cabin} ({seats} ที่นั่ง / {miles:,} ไมล์ AA)")
 
-      pricing_detail = slice_info.get("pricingDetail", [])
-      available_cabins = []
-      for price in pricing_detail:
-        if price.get("seatsRemaining", 0) > 0:
-          cabin = price.get("productType", "Unknown")
-          miles = price.get("perPassengerAwardPoints", 0)
-          seats = price.get("seatsRemaining", 0)
-          available_cabins.append(
-              f"{cabin} ({seats} ที่นั่ง / {miles:,} ไมล์ AA)"
-          )
+            if available_cabins:
+                flight_id = f"OW_{date_str}_{origin}_{flight_str}_{','.join(available_cabins)}"
+                found_flights.append({
+                    "id": flight_id,
+                    "flight": f"{flight_str} ({stop_text})",
+                    "route": f"{origin} -> {DESTINATION}",
+                    "date": date_str,
+                    "dep_time": dep_time,
+                    "cabins": available_cabins,
+                })
+        return found_flights, f"✅ {origin} ({date_str}): ว่าง {len(found_flights)} ไฟลต์"
 
-      if available_cabins:
-        flight_id = f"OW_{date_str}_{origin}_{flight_str}_{','.join(available_cabins)}"
-        found_flights.append({
-            "id": flight_id,
-            "flight": f"{flight_str} ({stop_text})",
-            "
+    except Exception as e:
+        return [], f"⚠️ {origin} ({date_str}): Error ({str(e)[:30]})"
+
+
+def main():
+    state = load_state()
+    notified_set = set(state.get("notified_ids", []))
+    last_daily_report = state.get("last_daily_report", "")
+
+    new_alerts = 0
+    scan_logs = []
+    state_changed = False
+
+    for date_str in TARGET_DATES:
+        for origin in ORIGINS:
+            flights, log_text = check_oneworld_aa(origin, date_str)
+            scan_logs.append(log_text)
+
+            for f in flights:
+                if f["id"] not in notified_set:
+                    cabins_text = "\n- ".join(f["cabins"])
+                    msg_lines = [
+                        "✈️ <b>พบที่นั่งรางวัลว่าง! [oneworld: JAL / Cathay]</b>",
+                        f"📅 <b>วันที่:</b> {f['date']}",
+                        f"🛫 <b>เส้นทาง:</b> {f['route']} — <b>{f['flight']}</b>",
+                        f"🕒 <b>เวลาออก:</b> {f['dep_time']}",
+                        f"💺 <b>ชั้นโดยสารที่ว่าง:</b>\n- {cabins_text}",
+                    ]
+                    send_notifications("\n".join(msg_lines))
+                    notified_set.add(f["id"])
+                    new_alerts += 1
+                    state_changed = True
+
+    now_bkk = get_bkk_now()
+    today_str = now_bkk.strftime("%Y-%m-%d")
+    time_str = now_bkk.strftime("%H:%M")
+    is_manual_run = GITHUB_EVENT_NAME == "workflow_dispatch"
+    is_daily_time = (now_bkk.hour == DAILY_REPORT_HOUR_TH and last_daily_report != today_str)
+
+    if new_alerts == 0 and (is_manual_run or is_daily_time):
+        header_title = "ทดสอบการสแกน (Manual Run)" if is_manual_run else "รายงานประจำวัน"
+        logs_text = "\n".join(scan_logs)
+        summary_lines = [
+            f"📅 <b>{header_title} ({today_str} | {time_str} น.)</b>",
+            "สรุปผลการสแกน oneworld (JAL / Cathay Pacific):",
+            "",
+            logs_text,
+            "",
+            "🔍 เช็กฝั่ง Star Alliance (ANA / การบินไทย) ต่อ:",
+            "https://roame.travel/",
+        ]
+        send_notifications("\n".join(summary_lines))
+        if is_daily_time:
+            last_daily_report = today_str
+            state_changed = True
+        print("Sent status report.")
+
+    if state_changed:
+        state["notified_ids"] = list(notified_set)
+        state["last_daily_report"] = last_daily_report
+        save_state(state)
+        print("Updated state file.")
+    else:
+        print("Scan finished. No new alerts.")
+
+
+if __name__ == "__main__":
+    main()
