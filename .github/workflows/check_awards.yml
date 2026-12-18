@@ -1,42 +1,5 @@
-name: Award Seat Alert Bot
-
 on:
   schedule:
-    - cron: '*/30 * * * *'
-  workflow_dispatch:
-
-permissions:
-  contents: write
-
-jobs:
-  check-flights:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Install dependencies
-        run: pip install requests curl_cffi
-
-      - name: Run Award Checker
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
-          LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
-          GITHUB_EVENT_NAME: ${{ github.event_name }}
-        run: python award_checker.py
-
-      - name: Commit updated state file
-        run: |
-          if [ -f notified_flights.json ]; then
-            git config --local user.email "action@github.com"
-            git config --local user.name "GitHub Action"
-            git add notified_flights.json
-            git diff --quiet && git diff --staged --quiet || (git commit -m "Update notified flights" && git push)
-          fi
+    # รันวันละ 1 รอบ เวลา 02:00 UTC (= 09:00 น. เวลาไทย)
+    - cron: '0 2 * * *'
+  workflow_dispatch: # เก็บไว้เผื่อกดรันเอง
